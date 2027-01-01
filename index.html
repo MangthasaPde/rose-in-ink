@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f2ef">
+<title>Rose in ink and watercolour</title>
+<style>
+  :root { --paper: #f3f2ef; --ink: #2b1a1e; --ink-dim: #75646a; --rose: #b3142f; --line: rgba(43, 26, 30, .16); }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body { background: var(--paper); color: var(--ink); font: 400 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+
+  .dock {
+    position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    width: min(480px, calc(100vw - 24px)); display: flex; align-items: center; gap: 4px; padding: 5px;
+    border-radius: 999px; background: rgba(243, 242, 239, .88); border: 1px solid var(--line);
+  }
+  .dock button {
+    flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; display: grid; place-items: center;
+    background: transparent; color: var(--ink); cursor: pointer; transition: background-color .2s;
+  }
+  .dock button:hover { background: rgba(43, 26, 30, .07); }
+  .dock button:active { background: rgba(43, 26, 30, .14); }
+  .dock :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .dock svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  #play svg { fill: currentColor; stroke: none; }
+  #play .i-play, #play.paused .i-pause { display: none; }
+  #play.paused .i-play { display: block; }
+
+  #scrub { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 44px; margin: 0 8px; background: transparent; cursor: pointer; border-radius: 8px; --p: 0%; }
+  #scrub::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(to right, var(--rose) var(--p), rgba(43, 26, 30, .22) var(--p)); }
+  #scrub::-moz-range-track { height: 2px; background: rgba(43, 26, 30, .22); }
+  #scrub::-moz-range-progress { height: 2px; background: var(--rose); }
+  #scrub::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -6px; border-radius: 50%; background: var(--rose); border: 0; }
+  #scrub::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--rose); border: 0; }
+  #pct { flex: none; width: 4.5ch; text-align: right; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+
+  #hint { position: fixed; left: 24px; right: 24px; top: calc(24px + env(safe-area-inset-top)); text-align: center; color: var(--ink-dim); pointer-events: none; opacity: 0; transition: opacity .9s; }
+  #hint.on { opacity: 1; }
+  #hint .touch { display: none; }
+  @media (pointer: coarse) { #hint .mouse { display: none; } #hint .touch { display: inline; } }
+  @media (max-width: 420px) { #pct { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="A rose painted in ink and watercolour, opening from a bud into full bloom"></canvas>
+<p id="hint">
+  <span class="mouse">Drag to turn the rose. Right-drag to move. Scroll to zoom. WASD or arrows to glide.</span>
+  <span class="touch">Drag to turn the rose. Two fingers to move and zoom.</span>
+</p>
+<div class="dock" role="group" aria-label="Animation controls">
+  <button id="play" type="button" aria-label="Pause" title="Play or pause (Space)">
+    <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="3.4" height="14" rx="1"/><rect x="14.1" y="5" width="3.4" height="14" rx="1"/></svg>
+    <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.9-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z"/></svg>
+  </button>
+  <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Bloom progress">
+  <output id="pct" for="scrub">0%</output>
+  <button id="replay" type="button" aria-label="Replay bloom" title="Replay">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5"/><path d="M4.2 3.800v4h4"/></svg>
+  </button>
+  <button id="reset" type="button" aria-label="Reset view" title="Reset view">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.500V5.500A1.500 1.500 0 0 1 5.500 4h3M15.500 4h3A1.500 1.500 0 0 1 20 5.500v3M20 15.500v3a1.500 1.500 0 0 1-1.500 1.500h-3M8.500 20h-3A1.500 1.500 0 0 1 4 18.500v-3"/><circle cx="12" cy="12" r="2.600"/></svg>
+  </button>
+</div>
+
+<script>
+'use strict';
+/* ───────────── Settings ───────────── */
+const SECONDS = 10;          // first stroke to full flower
+const PETALS = 30;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const $ = (id) => document.getElementById(id);
+const TAU = Math.PI * 2, { sin, cos, exp, abs, min, max, pow, PI, hypot, round } = Math;
+const clamp = (x, a = 0, b = 1) => min(b, max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rad = (d) => d * PI / 180;
+const smooth = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
+const easeInOut = (x) => { x = clamp(x); return x * x * x * (x * (x * 6 - 15) + 10); };
+let seed = 11;               // repeatable, so it is the same painting every time
+const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const vary = (a) => (rand() - .5) * 2 * a;
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+const blend = (a, b, t) => a.map((v, i) => round(lerp(v, b[i], t)));
+
+const PIGMENT = {
+  deep: [96, 4, 26], crimson: [178, 12, 40], rose: [214, 46, 70], blush: [236, 128, 134], coral: [224, 74, 52],
+  ink: [43, 16, 24], green: [74, 104, 58], moss: [42, 70, 44], olive: [128, 138, 66], water: [110, 124, 138]
+};
+
+const screen = $('c'), out = screen.getContext('2d');
+const layer = document.createElement('canvas'), g = layer.getContext('2d');   // the rose, before it meets the paper
+
+/* ───────────── Brush tools ───────────── */
+// A slow random wave that closes on itself; gives every wash its own wandering edge.
+function wander(n = 4, from = 2, to = 15) {
+  const w = Array.from({ length: n }, (_, i) => [round(lerp(from, to, i / (n - 1)) + vary(1)), rand() * TAU, 1 / (1 + i * .8)]);
+  return (t) => { let s = 0; for (const [f, p, a] of w) s += a * sin(TAU * f * t + p); return s * .5; };
+}
+// Smooth closed shape through points, as joined Bézier curves.
+function shape(c, p) {
+  const n = p.length, l = p[n - 1];
+  c.beginPath(); c.moveTo((l[0] + p[0][0]) / 2, (l[1] + p[0][1]) / 2);
+  for (let i = 0; i < n; i++) { const a = p[i], b = p[(i + 1) % n]; c.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); }
+  c.closePath();
+}
+function loosen(p, wave, amount, grow = 1) {
+  let cx = 0, cy = 0; for (const q of p) { cx += q[0]; cy += q[1]; } cx /= p.length; cy /= p.length;
+  return p.map((q, i) => {
+    const dx = q[0] - cx, dy = q[1] - cy, d = hypot(dx, dy) || 1, k = grow + wave(i / p.length) * amount / d;
+    return [cx + dx * k, cy + dy * k];
+  });
+}
+// A pen line that swells, thins and breaks. `reveal` draws it on from its start.
+function inkLine(c, p, width, color, wave, reveal = 1, dry = .55) {
+  const n = p.length, end = (n - 1) * clamp(reveal);
+  if (end < .5) return;
+  c.fillStyle = color;
+  let left = [], right = [];
+  const flush = () => {
+    if (left.length > 1) {
+      c.beginPath(); c.moveTo(...left[0]);
+      for (const q of left) c.lineTo(q[0], q[1]);
+      for (let i = right.length - 1; i >= 0; i--) c.lineTo(right[i][0], right[i][1]);
+      c.closePath(); c.fill();
+    }
+    left = []; right = [];
+  };
+  for (let i = 0; i <= end; i++) {
+    const a = p[max(0, i - 1)], b = p[min(n - 1, i + 1)], t = i / (n - 1);
+    let nx = a[1] - b[1], ny = b[0] - a[0]; const d = hypot(nx, ny) || 1;
+    const press = clamp(dry + wave(t) * .9) * min(1, 7 * t + .12, 7 * (1 - t) + .12, (end - i) * .5 + .12);
+    const w = width * press / 2; nx *= w / d; ny *= w / d;
+    left.push([p[i][0] + nx, p[i][1] + ny]); right.push([p[i][0] - nx, p[i][1] - ny]);
+    if (press < .03) flush();
+  }
+  flush();
+}
+// One watercolour wash: lift what is beneath, lay thin glazes, let pigment gather at the edge.
+function wash(p, paint, waves, px, { lift = .84, alpha = 1, edge, edgeAlpha = .3 }) {
+  if (alpha < .01) return;
+  const c = g;
+  c.globalCompositeOperation = 'destination-out';
+  c.globalAlpha = lift * alpha; c.fillStyle = c.strokeStyle = '#000';
+  shape(c, p); c.fill(); c.lineWidth = 2.6 * px; c.lineJoin = 'round'; c.stroke();
+  c.globalCompositeOperation = 'source-over';
+  c.fillStyle = paint;
+  waves.forEach((w, i) => {
+    c.globalAlpha = alpha * [.66, .5, .4][i];
+    shape(c, loosen(p, w, [1.5, 5, 9][i] * px, [.99, .955, .9][i])); c.fill();
+  });
+  c.globalAlpha = alpha * edgeAlpha; c.strokeStyle = edge; c.lineWidth = 1.5 * px;
+  shape(c, loosen(p, waves[0], 1.2 * px, .982)); c.stroke();
+  c.globalAlpha = 1;
+}
+
+/* ───────────── Flower geometry ─────────────
+   A petal's outline is one lobe of the rose curve r = a·cos(kθ). It is then bent along
+   its length, curled around the flower's axis and flattened onto the page. */
+function lobe(k, n) {
+  const pts = []; let widest = 0;
+  for (let i = 0; i <= n; i++) {
+    const th = lerp(-1, 1, i / n) * PI / (2 * k), r = cos(k * th);
+    pts.push([r * cos(th), r * sin(th)]); widest = max(widest, abs(r * sin(th)));
+  }
+  return pts.map(([s, x]) => [s, x / widest]);      // along 0..1, across -1..1
+}
+const arc = (a, k, s) => abs(k) < .002 ? [s * sin(a), s * cos(a)] : [(cos(a) - cos(a + k * s)) / k, (sin(a + k * s) - sin(a)) / k];
+
+function bend(f, along, across, o) {
+  const q = f.pose, L = f.length * lerp(.86, 1, o), SPLIT = .62, u = across;
+  for (let i = 0; i < 4; i++) q[i] = lerp(f.closed[i], f.open[i], o);
+  const s1 = min(along, SPLIT) * L, s2 = max(along - SPLIT, 0) * L;
+  const k1 = (q[2] - q[1]) / (SPLIT * L), k2 = q[3] * (1 + .4 * u * u) / ((1 - SPLIT) * L);
+  const a = arc(q[1], k1, s1), b = arc(q[2], k2, s2), lean = q[1] + k1 * s1 + k2 * s2;
+  let x = max(q[0] + a[0] + b[0], .016), y = f.lift + a[1] + b[1];
+  const roll = lerp(x, max(x, f.roll), o);
+  const turn = 2.3 * (1 - exp(-f.half / roll / 2.3)) * u;
+  const ruffle = o * along * along * f.layer * .035 * (sin(u * 4.2 + f.r) + .5 * sin(u * 8.3 + f.r * 2.7));
+  const sag = roll * (1 - cos(turn)) - roll * .15 * u + ruffle;
+  let ix = lerp(-1, -cos(lean), o) - 1e-4, iy = lerp(0, sin(lean), o); const d = hypot(ix, iy);
+  x += ix / d * sag; y += iy / d * sag;
+  const side = roll * sin(turn), c = cos(f.angle), s = sin(f.angle);
+  return [c * x - s * side, y, s * x + c * side];
+}
+
+const petals = Array.from({ length: PETALS }, (_, i) => {
+  const t = i / (PETALS - 1);                       // 0 heart, 1 outside
+  return {
+    layer: t, angle: i * GOLDEN_ANGLE + .6 + vary(.12), r: rand() * TAU, lift: lerp(.06, -.03, t), pose: [0, 0, 0, 0],
+    closed: [lerp(.022, .085, t), rad(lerp(7, 76, pow(t, .85))), rad(lerp(-3, -30, t)), rad(lerp(-4, 4, t))],
+    open: [lerp(.03, .13, t), rad(lerp(16, 97, pow(t, .62)) + vary(4)), rad(lerp(-14, 60, pow(t, 1.45)) + vary(6) * t), rad(lerp(14, 58, pow(t, .7)) + vary(14) * t)],
+    length: lerp(.9, 1.36, pow(t, .8)) * (1 + vary(.05)), half: lerp(.23, .78, pow(t, .5)) * (1 + vary(.06)), roll: lerp(.07, .72, pow(t, 1.2)),
+    outline: lobe(lerp(2.6, 1.25, t), 34), tone: rand(), warm: rand(),
+    waves: [wander(), wander(), wander()], pen: wander(5, 1, 9), pen2: wander(4, 1, 7), due: rand()
+  };
+});
+const sepals = Array.from({ length: 5 }, (_, i) => ({
+  sepal: true, layer: 1.2, angle: i * TAU / 5 + .3 + vary(.1), r: rand() * TAU, lift: -.05, pose: [0, 0, 0, 0],
+  closed: [.14, rad(84), rad(-16), rad(-6)], open: [.12, rad(106 + vary(8)), rad(130 + vary(10)), rad(-30 + vary(26))],
+  length: .95 + vary(.1), half: .115, roll: .2, outline: lobe(2.2, 26).map(([s, x]) => [1 - s, x]), tone: rand(), warm: rand(),
+  waves: [wander(), wander(), wander()], pen: wander(5, 1, 9), pen2: wander(4, 1, 7), due: rand()
+}));
+const parts = [...petals, ...sepals];
+
+const STEM = [[.24, .02, .05], [.13, .5, -.04], [-.05, 1, -.03], [-.03, 1.45, .01], [0, 1.72, .03]];
+function stemAt(t) {                                 // Catmull-Rom through the points above
+  const n = STEM.length - 1, x = clamp(t) * n, i = min(n - 1, x | 0), f = x - i;
+  const a = STEM[max(0, i - 1)], b = STEM[i], c = STEM[i + 1], d = STEM[min(n, i + 2)];
+  return b.map((_, j) => .5 * (2 * b[j] + (c[j] - a[j]) * f + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * f * f + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * f * f * f));
+}
+const stemWaves = [wander(), wander(), wander(4, 1, 6)];
+const leaves = [[.25, .2, 1.05, .31], [.45, 2.95, .98, .28], [.64, 4.6, .72, .2]].map(([at, angle, length, half], i) => ({
+  at, angle, length, half, rise: .62 - i * .08, droop: 1.15, r: rand() * TAU,
+  sides: [0, 1].map(() => [wander(), wander(), wander()]), pen: wander(5, 1, 9), pen2: wander(4, 1, 6), tone: rand()
+}));
+
+/* ───────────── Loose paint: stain behind the flower, spatter, paper ───────────── */
+const stain = document.createElement('canvas'); stain.width = stain.height = 640;
+{
+  const c = stain.getContext('2d');
+  for (const [x, y, r, col] of [[330, 300, 190, PIGMENT.blush], [250, 360, 120, PIGMENT.coral], [400, 250, 110, PIGMENT.rose]])
+    for (let i = 0; i < 26; i++) {
+      const w = wander(6, 2, 21), rr = r * (1 + vary(.12));
+      shape(c, Array.from({ length: 90 }, (_, j) => { const a = j / 90 * TAU, q = rr * (1 + w(j / 90) * .28); return [x + cos(a) * q, y + sin(a) * q]; }));
+      c.fillStyle = rgba(col, .0085); c.fill();
+    }
+}
+const drops = Array.from({ length: 26 }, () => {
+  const a = rand() * TAU, d = 1.3 + pow(rand(), 1.6) * 1;
+  return { x: cos(a) * d * 1.15, y: 2.2 + sin(a) * d * .8, size: .006 + pow(rand(), 4) * .045, due: .3 + rand() * .55, col: rand() < .8 ? PIGMENT.rose : PIGMENT.coral, wave: wander(3, 2, 5) };
+});
+
+// Soft blotches plus fine tooth. Used to lift pigment off the page so washes look granular.
+function noiseTile(size, paint) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const x = c.getContext('2d'), im = x.createImageData(size, size);
+  const grids = [8, 21, 64].map((n) => [n, Float32Array.from({ length: n * n }, rand)]);
+  const at = ([n, v], px, py) => {
+    const fx = px / size * n, fy = py / size * n, i = fx | 0, j = fy | 0, a = smooth(fx - i), b = smooth(fy - j), i1 = (i + 1) % n, j1 = (j + 1) % n;
+    return lerp(lerp(v[j * n + i], v[j * n + i1], a), lerp(v[j1 * n + i], v[j1 * n + i1], a), b);
+  };
+  for (let py = 0, k = 0; py < size; py++) for (let px = 0; px < size; px++, k += 4) {
+    const [r, gg, b, a] = paint(at(grids[0], px, py), at(grids[1], px, py), at(grids[2], px, py), rand());
+    im.data[k] = r; im.data[k + 1] = gg; im.data[k + 2] = b; im.data[k + 3] = a;
+  }
+  x.putImageData(im, 0, 0); return c;
+}
+const granules = noiseTile(512, (a, b, c, d) => [0, 0, 0, 255 * clamp((a * .5 + b * .5 - .36) * .62 + (c - .5) * .1 + pow(d, 9) * .3, 0, .5)]);
+document.body.style.backgroundImage = `url(${noiseTile(320, (a, b, c, d) => [70, 60, 60, 255 * clamp((d - .35) * .05 + (b - .5) * .012, 0, .06)]).toDataURL()})`;
+
+/* ───────────── View ───────────── */
+const HOME = { yaw: 0, pitch: .2, zoom: 1, x: 0, y: 0 };
+const view = { ...HOME, yaw: calm ? 0 : -.75 }, want = { ...view };
+let W, H, ratio = 1, quality = 1, unit, groundX, groundY;
+let cy = 1, sy = 0, cp = 1, sp = 0;
+
+function resize() {
+  W = innerWidth; H = innerHeight; ratio = max(1, min(devicePixelRatio || 1, 2) * quality);
+  for (const c of [screen, layer]) { c.width = round(W * ratio); c.height = round(H * ratio); }
+}
+addEventListener('resize', resize);
+
+function project(p) {
+  const x = p[0] * cy + p[2] * sy, z = p[2] * cy - p[0] * sy;
+  return [groundX + x * unit, groundY - (p[1] * cp - z * sp) * unit, z * cp + p[1] * sp];
+}
+
+/* ───────────── Painting one frame ───────────── */
+function paintStem(grow, px) {
+  if (grow <= 0) return;
+  const n = 44, mid = []; for (let i = 0; i <= n; i++) mid.push(project(sway3(stemAt(i / n * grow))));
+  const ribbon = (width, shift, wave) => {
+    const l = [], r = [];
+    mid.forEach((p, i) => {
+      const a = mid[max(0, i - 1)], b = mid[min(n, i + 1)], d = hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const nx = (a[1] - b[1]) / d, ny = (b[0] - a[0]) / d, t = i / n;
+      const w = unit * width * (1.15 - .3 * t) * (1 + wave(t * .5) * .3) * min(1, (1 - t) * 9 + .25), s = shift * unit;
+      l.push([p[0] + nx * (w + s), p[1] + ny * (w + s)]); r.push([p[0] - nx * (w - s), p[1] - ny * (w - s)]);
+    });
+    return l.concat(r.reverse());
+  };
+  const grad = g.createLinearGradient(0, mid[0][1], 0, mid[n][1]);
+  grad.addColorStop(0, rgba(PIGMENT.olive, .25)); grad.addColorStop(.3, rgba(PIGMENT.green, .8)); grad.addColorStop(1, rgba(PIGMENT.moss, .95));
+  g.fillStyle = grad;
+  g.globalAlpha = .65; shape(g, ribbon(.036, 0, stemWaves[0])); g.fill();
+  g.globalAlpha = .5; shape(g, ribbon(.02, .012, stemWaves[1])); g.fill();
+  g.globalAlpha = 1;
+  inkLine(g, mid.map((p) => [p[0] + .036 * unit, p[1]]), 2.1 * px, rgba(PIGMENT.ink, .75), stemWaves[2]);
+  for (const [t, side] of [[.2, 1], [.37, -1], [.55, 1], [.75, -1]]) {
+    if (grow < t + .05) continue;
+    const p = project(sway3(stemAt(t))), s = unit * side;
+    g.fillStyle = rgba(PIGMENT.ink, .7); g.beginPath();
+    g.moveTo(p[0] + .03 * s, p[1] - .035 * unit); g.quadraticCurveTo(p[0] + .06 * s, p[1] - .005 * unit, p[0] + .1 * s, p[1] + .004 * unit);
+    g.quadraticCurveTo(p[0] + .055 * s, p[1] + .012 * unit, p[0] + .03 * s, p[1] + .022 * unit); g.fill();
+  }
+}
+
+function paintLeaf(l, grow, px) {
+  if (grow <= 0) return;
+  const base = stemAt(l.at), N = 26, size = lerp(.25, 1, grow), spine = [], left = [], right = [];
+  const rise = l.rise + (calm ? 0 : sin(life * .8 + l.r) * .035) + (1 - grow) * .6;
+  const place = (out, up, across) => project(sway3([base[0] + cos(l.angle) * out - sin(l.angle) * across, base[1] + up - across * .8 * cos(l.angle), base[2] + sin(l.angle) * out + cos(l.angle) * across]));
+  let x = 0, y = 0;
+  const stalk = []; for (let i = 0; i <= 8; i++) { stalk.push(place(x, y, 0)); x += cos(rise) * .03 * size; y += sin(rise) * .03 * size; }
+  const at = [];
+  for (let i = 0; i <= N; i++) {
+    const v = i / N, a = rise - l.droop * v, w = l.half * size * pow(max(0, sin(PI * pow(v, .76))), .85), up = w * .26;
+    at.push([x, y, a, w]); spine.push(place(x, y, 0));
+    const tooth = 1 + (i % 2 ? .07 : -.05);
+    left.push(place(x - sin(a) * up, y + cos(a) * up, -w * tooth)); right.push(place(x - sin(a) * up, y + cos(a) * up, w * tooth));
+    x += cos(a) * l.length * size / N; y += sin(a) * l.length * size / N;
+  }
+  [left, right].forEach((edgeLine, k) => {
+    const a = spine[0], b = spine[N], grad = g.createLinearGradient(a[0], a[1], b[0], b[1]);
+    grad.addColorStop(0, rgba(PIGMENT.moss, .95)); grad.addColorStop(.5, rgba(k ? PIGMENT.green : PIGMENT.moss, k ? .6 : .85));
+    grad.addColorStop(1, rgba(blend(PIGMENT.olive, PIGMENT.coral, .25 + l.tone * .3), .65));
+    wash(edgeLine.concat(spine.slice(1, -1).reverse()), grad, l.sides[k], px * .7, { alpha: smooth(grow * 1.5), edge: rgba(PIGMENT.moss, 1), edgeAlpha: .4 });
+    inkLine(g, edgeLine, 1.9 * px, rgba(PIGMENT.ink, .78), k ? l.pen : l.pen2, grow * 1.1);
+    for (let i = 3; i < N - 4; i += 3) {
+      const e = edgeLine[min(N, i + 4)], m = spine[i];
+      const vein = []; for (let j = 0; j <= 7; j++) { const t = j / 7 * .84; vein.push([lerp(m[0], e[0], t), lerp(m[1], e[1], t) + sin(t * PI) * 2 * px]); }
+      inkLine(g, vein, 1.1 * px, rgba(PIGMENT.ink, .5), l.pen, grow * 2 - 1, .6);
+    }
+  });
+  inkLine(g, spine, 1.8 * px, rgba(PIGMENT.ink, .75), l.pen2, grow * 1.1, .7);
+  inkLine(g, stalk.concat(spine.slice(0, 5)), 6 * px, rgba(PIGMENT.moss, .9), () => .4, 1, .6);
+}
+
+let tiltX = 0, tiltZ = 0, leanX = 0, life = 0;
+function sway3(p) { return [p[0] + leanX * p[1] * p[1], p[1], p[2]]; }
+
+function paintFlower(appear, bloom, px) {
+  if (appear <= 0) return;
+  const top = sway3(stemAt(1)), ct = cos(tiltX), st = sin(tiltX), cz = cos(tiltZ), sz = sin(tiltZ);
+  const toPage = (p) => {
+    const y = p[1] + .13, a = p[0] * cz - y * sz, b = p[0] * sz + y * cz;
+    return project([top[0] + a, top[1] + b * ct - p[2] * st, top[2] + b * st + p[2] * ct]);
+  };
+  const LEAD = .32;            // outer petals run a little ahead of the heart
+  for (const f of parts) {
+    const x = clamp(bloom * (1 + LEAD) - LEAD * (1 - f.layer));
+    f.o = lerp(x, smooth(x), .5);
+    f.depth = toPage(bend(f, .62, 0, f.o))[2] + (f.sepal ? lerp(.02, -.3, f.o) : 0);
+  }
+  parts.sort((a, b) => a.depth - b.depth);
+
+  const hip = [[-.03, -.2], [-.07, -.14], [-.115, -.06], [-.1, -.01], [0, 0], [.1, -.01], [.115, -.06], [.07, -.14], [.03, -.2], [0, -.215]].map(([x, y]) => {
+    const q = toPage([0, y, 0]); return [q[0] + x * unit, q[1]];
+  });
+  g.globalAlpha = smooth(appear * 2); g.fillStyle = rgba(PIGMENT.green, .85); shape(g, hip); g.fill();
+  g.fillStyle = rgba(PIGMENT.moss, .5); shape(g, loosen(hip, stemWaves[1], 3 * px, .8)); g.fill(); g.globalAlpha = 1;
+  inkLine(g, hip.slice(5), 2 * px, rgba(PIGMENT.ink, .7), stemWaves[2], appear * 2, .6);
+
+  for (const f of parts) {
+    // Petals still hidden inside the bud stay unpainted until they begin to open.
+    const show = smooth((appear - f.due * .35) / .65) * (f.layer > .72 ? 1 : smooth(f.o * 14 + bloom * 9 - .15));
+    if (show <= 0) continue;
+    const o = f.o, line = f.outline.map(([s, u]) => toPage(bend(f, s, u, o)));
+    const root = toPage(bend(f, .08, 0, o)), tip = toPage(bend(f, 1, 0, o));
+    let area = 0; for (let i = 0; i < line.length; i++) { const a = line[i], b = line[(i + 1) % line.length]; area += a[0] * b[1] - b[0] * a[1]; }
+    const inside = area < 0, grad = g.createLinearGradient(root[0], root[1], tip[0], tip[1] + .01);
+    if (f.sepal) {
+      grad.addColorStop(0, rgba(PIGMENT.moss, .9)); grad.addColorStop(.6, rgba(PIGMENT.green, .7)); grad.addColorStop(1, rgba(blend(PIGMENT.olive, PIGMENT.coral, f.warm * .5), .7));
+      wash(line, grad, f.waves, px * .6, { alpha: show, edge: rgba(PIGMENT.moss, 1), edgeAlpha: .4 });
+      inkLine(g, line, 1.8 * px, rgba(PIGMENT.ink, .75), f.pen, show);
+      continue;
+    }
+    const body = blend(PIGMENT.crimson, f.warm > .7 ? PIGMENT.coral : PIGMENT.rose, f.tone * .55);
+    const heart = 1 - f.layer;
+    if (inside) {
+      grad.addColorStop(0, rgba(PIGMENT.deep, 1)); grad.addColorStop(lerp(.34, .5, heart), rgba(blend(PIGMENT.deep, body, .5), 1));
+      grad.addColorStop(.76, rgba(body, lerp(.74, .9, heart))); grad.addColorStop(1, rgba(PIGMENT.blush, lerp(.2, .5, heart)));
+    } else {
+      grad.addColorStop(0, rgba(blend(PIGMENT.deep, body, .35), .95)); grad.addColorStop(.5, rgba(body, .88)); grad.addColorStop(1, rgba(blend(body, PIGMENT.blush, .6), .4));
+    }
+    const size = lerp(.55, 1, f.layer);
+    wash(line, grad, f.waves, px * size, { alpha: show, edge: rgba(PIGMENT.deep, 1), edgeAlpha: .34 });
+
+    // A second, wetter stroke that follows the petal's fold.
+    const fold = []; for (let i = 0; i <= 14; i++) { const u = lerp(-.72, .5, i / 14); fold.push(toPage(bend(f, .74 - .2 * u * u, u * .8, o))); }
+    inkLine(g, fold, unit * .085 * size, rgba(inside ? PIGMENT.deep : PIGMENT.crimson, .17 * show * smooth(o * 3)), f.pen2, show, .7);
+    for (const u of [-.42, -.08, .3]) {
+      const vein = []; for (let i = 0; i <= 10; i++) { const s = lerp(.3, .8, i / 10); vein.push(toPage(bend(f, s, u * pow(s, .6), o))); }
+      inkLine(g, vein, 1.1 * px, rgba(PIGMENT.deep, .2 * show), f.pen, show, .45);
+    }
+    inkLine(g, line, 2.5 * px * lerp(.75, 1, f.layer), rgba(PIGMENT.ink, .8), f.pen, show * 1.05, .34);
+    // A looser second pass of the pen, slightly off the first.
+    const again = loosen(line, f.pen2, 5 * px * size, 1.008).slice(7, 29);
+    inkLine(g, again, 1.1 * px, rgba(PIGMENT.ink, .42), f.pen2, show * 1.3 - .3, .35);
+  }
+}
+
+function paint(progress) {
+  const zoom = view.zoom, fit = min(H / 5.5, W / 3.3);
+  unit = fit * ratio * zoom;
+  groundX = (W / 2 + view.x) * ratio; groundY = (H * .5 + (H * .1 + fit * .2) * zoom + view.y) * ratio;
+  cy = cos(view.yaw); sy = sin(view.yaw); cp = cos(view.pitch); sp = sin(view.pitch);
+  const px = unit / 150;                                            // stroke widths follow the zoom
+  const stem = easeInOut(progress / .17), leaf = (i) => easeInOut((progress - .07 - i * .05) / .2);
+  const appear = clamp((progress - .1) / .13), bloom = easeInOut((progress - .17) / .83);
+  const s = calm ? 0 : 1;
+  leanX = s * (sin(life * .6) * .012 + sin(life * 1.03 + 1) * .005);
+  tiltX = lerp(.1, .46, bloom) + s * sin(life * .5 + 2) * .025;
+  tiltZ = lerp(.02, .05, bloom) - s * sin(life * .6 - .6) * .03;
+
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  g.clearRect(0, 0, layer.width, layer.height);
+  const behind = leaves.map((l, i) => [project([cos(l.angle), 0, sin(l.angle)])[2], l, i]).sort((a, b) => a[0] - b[0]);
+  for (const [d, l, i] of behind) if (d < 0) paintLeaf(l, leaf(i), px);
+  paintStem(stem, px);
+  for (const [d, l, i] of behind) if (d >= 0) paintLeaf(l, leaf(i), px);
+  paintFlower(appear, bloom, px);
+
+  // Granulation: pigment settles unevenly into the paper.
+  g.globalCompositeOperation = 'destination-out';
+  const grain = g.createPattern(granules, 'repeat'), k = unit / 260;
+  grain.setTransform(new DOMMatrix([k, 0, 0, k, groundX, groundY]));
+  g.fillStyle = grain; g.fillRect(0, 0, layer.width, layer.height);
+  g.globalCompositeOperation = 'source-over';
+
+  const c = out, w = screen.width, h = screen.height;
+  c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.clearRect(0, 0, w, h);
+
+  // The stain spreads behind the flower as it opens.
+  const at = project(sway3(stemAt(1))), spread = smooth((progress - .2) / .75), r = unit * lerp(.6, 2.15, spread);
+  c.globalAlpha = spread; c.drawImage(stain, at[0] - r, at[1] - r * 1.15, r * 2, r * 2);
+  for (const d of drops) {
+    const a = smooth((progress - d.due) / .05); if (!a) continue;
+    const q = d.size * unit * lerp(.4, 1, a), x = groundX + d.x * unit, y = groundY - d.y * cp * unit;
+    shape(c, Array.from({ length: 12 }, (_, i) => { const t = i / 12 * TAU, z = q * (1 + d.wave(i / 12) * .25); return [x + cos(t) * z, y + sin(t) * z]; }));
+    c.globalAlpha = .36 * a; c.fillStyle = rgba(d.col, 1); c.fill(); c.globalAlpha = .35 * a; c.strokeStyle = rgba(PIGMENT.crimson, 1); c.lineWidth = .8 * px; c.stroke();
+  }
+
+  // Reflection: the same painting laid upside down in horizontal strokes of water.
+  const wet = 1 - clamp((view.pitch - .2) / .7), step = max(3, round(4 * ratio));
+  if (wet > 0) for (let y = round(groundY) + 2; y < h; y += step) {
+    const d = (y - groundY) / unit, src = round(groundY - (y - groundY)) - step;
+    if (src < 0 || d > 3.2) break;
+    const a = .4 * wet * (1 - d / 3.2) * (.8 + .2 * sin(d * 21));
+    c.globalAlpha = max(0, a);
+    const shift = (sin(d * 17 + life * 1.1 * s) * .012 + sin(d * 41 - life * .7 * s) * .006) * unit * (.3 + d);
+    c.setTransform(1, 0, 0, -1, round(shift), y + step); c.drawImage(layer, 0, src, w, step, 0, 0, w, step);
+  }
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  // A few dry strokes mark the waterline.
+  const shore = smooth(progress / .15);
+  for (const [dx, dy, len, width] of [[-.25, .02, 1.5, .03], [.4, .075, 1, .018], [-.7, .12, .7, .012]]) {
+    const line = []; for (let i = 0; i <= 30; i++) { const t = i / 30; line.push([groundX + (dx + (t - .5) * len) * unit, groundY + (dy + sin(t * 5 + dx * 9) * .006) * unit]); }
+    c.globalAlpha = .28 * wet; inkLine(c, line, width * unit, rgba(PIGMENT.water, 1), stemWaves[2], shore, .7);
+  }
+  c.globalAlpha = 1; c.drawImage(layer, 0, 0);
+}
+
+/* ───────────── Turning, moving, zooming ───────────── */
+const fingers = new Map(), held = new Set();
+let drift = !calm, last = null;
+function takeOver() { drift = false; $('hint').classList.remove('on'); }
+function zoomAt(f, x, y) {
+  const z = clamp(want.zoom * f, .45, 5), k = z / want.zoom;
+  const ox = x - W / 2, oy = y - H / 2;
+  want.x = ox - (ox - want.x) * k; want.y = oy - (oy - want.y) * k; want.zoom = z;
+}
+const grip = () => { const p = [...fingers.values()], a = p[0], b = p[1] || a; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: hypot(a.x - b.x, a.y - b.y), n: p.length }; };
+screen.addEventListener('pointerdown', (e) => {
+  screen.setPointerCapture(e.pointerId); fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey }); last = grip(); takeOver();
+});
+screen.addEventListener('pointermove', (e) => {
+  const f = fingers.get(e.pointerId); if (!f) return;
+  f.x = e.clientX; f.y = e.clientY;
+  const now = grip(), dx = now.x - last.x, dy = now.y - last.y;
+  if (now.n > 1 || f.pan) { want.x += dx; want.y += dy; if (now.n > 1 && last.d > 0) zoomAt(now.d / last.d, now.x, now.y); }
+  else { want.yaw -= dx * .0075; want.pitch = clamp(want.pitch + dy * .005, 0, 1.1); }
+  last = now;
+});
+const release = (e) => { fingers.delete(e.pointerId); last = fingers.size ? grip() : null; };
+screen.addEventListener('pointerup', release); screen.addEventListener('pointercancel', release);
+screen.addEventListener('contextmenu', (e) => e.preventDefault());
+screen.addEventListener('wheel', (e) => { e.preventDefault(); takeOver(); zoomAt(exp(-clamp(e.deltaY * (e.deltaMode ? 20 : 1), -120, 120) * .0022), e.clientX, e.clientY); }, { passive: false });
+
+const MOVE = { KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1], KeyA: [1, 0], ArrowLeft: [1, 0], KeyD: [-1, 0], ArrowRight: [-1, 0] };
+addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (!e.repeat) togglePlay(); return; }
+  if (!MOVE[e.code] || (e.target === scrub && e.code.startsWith('Arrow'))) return;
+  e.preventDefault(); held.add(e.code); takeOver();
+});
+addEventListener('keyup', (e) => held.delete(e.code));
+addEventListener('blur', () => held.clear());
+
+/* ───────────── Playback ───────────── */
+const scrub = $('scrub'), playButton = $('play'), pct = $('pct');
+let time = 0, playing = true, shown = -1, hintTimer;
+function setPlaying(on) { playing = on; playButton.classList.toggle('paused', !on); playButton.setAttribute('aria-label', on ? 'Pause' : 'Play'); }
+function replay() { time = 0; setPlaying(true); $('hint').classList.remove('on'); }
+function togglePlay() { if (!playing && time >= SECONDS) replay(); else setPlaying(!playing); }
+playButton.addEventListener('click', togglePlay);
+$('replay').addEventListener('click', replay);
+$('reset').addEventListener('click', () => {
+  drift = false; view.yaw = Math.atan2(sin(view.yaw), cos(view.yaw)); Object.assign(want, HOME);
+});
+scrub.addEventListener('input', () => { setPlaying(false); time = scrub.value / 1000 * SECONDS; });
+scrub.addEventListener('pointerup', () => scrub.blur());
+
+/* ───────────── Every frame ───────────── */
+let before = performance.now(), slow = 0, count = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const raw = (now - before) / 1000, dt = clamp(raw, 0, .05); before = now; life += dt;
+  // Lower the resolution a step if the device can't keep up.
+  if (raw < .12) { slow += raw; if (++count === 75) { if (slow / 75 > 1 / 48 && ratio > 1) { quality -= .15; resize(); } slow = count = 0; } }
+
+  if (playing) {
+    time = min(time + dt, SECONDS);
+    if (time >= SECONDS) {
+      setPlaying(false);
+      if (drift) { $('hint').classList.add('on'); clearTimeout(hintTimer); hintTimer = setTimeout(() => $('hint').classList.remove('on'), 7000); }
+    }
+  }
+  const p = time / SECONDS, n = round(p * 1000);
+  if (n !== shown) {
+    shown = n; const t = round(n / 10) + '%';
+    scrub.value = n; scrub.style.setProperty('--p', n / 10 + '%'); scrub.setAttribute('aria-valuetext', t); pct.textContent = t;
+  }
+  if (drift) want.yaw = lerp(-.75, 0, easeInOut(p));
+  for (const code of held) { want.x += MOVE[code][0] * 420 * dt; want.y += MOVE[code][1] * 420 * dt; }
+  want.x = clamp(want.x, -W * want.zoom, W * want.zoom); want.y = clamp(want.y, -H * want.zoom, H * want.zoom);
+  const k = 1 - exp(-dt * 7); for (const key in want) view[key] = lerp(view[key], want[key], k);
+  paint(p);
+}
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
